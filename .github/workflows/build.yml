@@ -1,9 +1,10 @@
-# A workflow to verify the build on every push to the master branch
+# Build Android APK on pushes and manual requests
 name: Build
 
 on:
-  push: 
-    branches: [ master ]
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -13,6 +14,13 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Apply Eden SURED opcode fix
+        run: |
+          FILE="app/libraries/shader-compiler/frontend/maxwell/translate/impl/surface_atomic_operations.cpp"
+          grep -n 'BitField<21, 3, AtomicOp> op;' "$FILE"
+          sed -i 's/BitField<21, 3, AtomicOp> op;/BitField<24, 3, AtomicOp> op;/' "$FILE"
+          grep -n 'BitField<24, 3, AtomicOp> op;' "$FILE"
 
       - name: Restore CCache
         uses: hendrikmuhs/ccache-action@v1.2
@@ -32,7 +40,7 @@ jobs:
       - name: Install Java 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin' # Temurin should come pre-installed on GitHub-hosted runners
+          distribution: 'temurin'
           java-version: '17'
 
       - name: Install Ninja Build
@@ -44,5 +52,5 @@ jobs:
         env:
           CMAKE_C_COMPILER_LAUNCHER: "ccache"
           CMAKE_CXX_COMPILER_LAUNCHER: "ccache"
-          CCACHE_COMPILERCHECK: "string:${{ env.NDK_VERSION }}" # Use NDK version instead of compiler timestamp
+          CCACHE_COMPILERCHECK: "string:${{ env.NDK_VERSION }}"
         run: ./gradlew --no-daemon --stacktrace --build-cache --parallel --configure-on-demand assembleMainlineRelease
