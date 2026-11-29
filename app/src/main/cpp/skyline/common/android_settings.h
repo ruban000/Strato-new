@@ -54,6 +54,7 @@ namespace skyline {
             isAudioOutputDisabled = ktSettings.GetBool("isAudioOutputDisabled");
             logLevel = ktSettings.GetInt<skyline::AsyncLogger::LogLevel>("logLevel");
             validationLayer = ktSettings.GetBool("validationLayer");
+            gpuStallDiagnostics = ktSettings.GetBool("gpuStallDiagnostics");
         };
     };
 }
