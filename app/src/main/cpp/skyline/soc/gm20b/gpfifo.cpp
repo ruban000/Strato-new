@@ -448,6 +448,11 @@ namespace skyline::soc::gm20b {
                  diagnosticLastSubchannel.load(std::memory_order_relaxed),
                  lastPushAge, progressAgeMs);
 
+            // Once the FIFO has gone idle, capture guest-thread wait state to identify
+            // whether the game is blocked on a kernel synchronization primitive.
+            if (pending == 0 && lastPush && now - lastPush >= 3'000'000'000ULL)
+                state.process->LogThreadDiagnostics();
+
             lock.lock();
         }
     }
