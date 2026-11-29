@@ -14,6 +14,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Apply Eden SURED opcode fix
         run: |
@@ -67,6 +69,10 @@ jobs:
           CCACHE_COMPILERCHECK: "content"
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: ./gradlew --no-daemon --stacktrace --build-cache --parallel --configure-on-demand assembleMainlineRelease
+
+      - name: Show CCache statistics
+        if: always()
+        run: ccache --show-stats || true
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
