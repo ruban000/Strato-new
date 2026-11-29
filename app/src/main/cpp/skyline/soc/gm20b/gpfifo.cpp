@@ -98,45 +98,55 @@ namespace skyline::soc::gm20b {
         if (diagnosticsEnabled) {
             diagnosticLastProgressNs.store(DiagnosticNowNs(), std::memory_order_relaxed);
             diagnosticThread = std::thread(&ChannelGpfifo::DiagnosticRun, this);
-            LOGI("GPU stall diagnostics enabled: watchdog reports GPFIFO progress every 5 seconds");
+            LOGI("GPU stall diagnostics enabled: watchdog reports GPFIFO progress every 1 second");
         }
     }
 
     void ChannelGpfifo::SendFull(u32 method, GpfifoArgument argument, SubchannelId subChannel, bool lastCall) {
+        const u32 argumentValue{*argument};
         if (diagnosticsEnabled) {
             diagnosticLastMethod.store(method, std::memory_order_relaxed);
             diagnosticLastSubchannel.store(static_cast<u8>(subChannel), std::memory_order_relaxed);
         }
-        if (method < engine::GPFIFO::RegisterCount) {
-            gpfifoEngine.CallMethod(method, *argument);
-        } else if (method < engine::EngineMethodsEnd) { [[likely]]
-            SendPure(method, *argument, subChannel);
-        } else {
-            switch (subChannel) {
-                case SubchannelId::ThreeD:
-                    skipDirtyFlushes = channelCtx.maxwell3D.HandleMacroCall(method - engine::EngineMethodsEnd, argument, lastCall,
-                                                                            [&executor = channelCtx.executor, this] {
-                                                                                if (diagnosticsEnabled)
-                                                                                    diagnosticStage.store(DiagnosticStage::WaitingForGpu, std::memory_order_relaxed);
-                                                                                executor.Submit({}, true);
-                                                                                if (diagnosticsEnabled)
-                                                                                    diagnosticStage.store(DiagnosticStage::ProcessingEntry, std::memory_order_relaxed);
-                                                                            });
-                    break;
-                case SubchannelId::TwoD:
-                    skipDirtyFlushes = channelCtx.fermi2D.HandleMacroCall(method - engine::EngineMethodsEnd, argument, lastCall,
-                                                                          [&executor = channelCtx.executor, this] {
-                                                                              if (diagnosticsEnabled)
-                                                                                  diagnosticStage.store(DiagnosticStage::WaitingForGpu, std::memory_order_relaxed);
-                                                                              executor.Submit({}, true);
-                                                                              if (diagnosticsEnabled)
-                                                                                  diagnosticStage.store(DiagnosticStage::ProcessingEntry, std::memory_order_relaxed);
-                                                                          });
-                    break;
-                default:
-                    LOGW("Called method 0x{:X} out of bounds for engine 0x{:X}, args: 0x{:X}", method, subChannel, *argument);
-                    break;
+
+        try {
+            if (method < engine::GPFIFO::RegisterCount) {
+                gpfifoEngine.CallMethod(method, argumentValue);
+            } else if (method < engine::EngineMethodsEnd) { [[likely]]
+                SendPure(method, argumentValue, subChannel);
+            } else {
+                switch (subChannel) {
+                    case SubchannelId::ThreeD:
+                        skipDirtyFlushes = channelCtx.maxwell3D.HandleMacroCall(method - engine::EngineMethodsEnd, argument, lastCall,
+                                                                                [&executor = channelCtx.executor, this] {
+                                                                                    if (diagnosticsEnabled)
+                                                                                        diagnosticStage.store(DiagnosticStage::WaitingForGpu, std::memory_order_relaxed);
+                                                                                    executor.Submit({}, true);
+                                                                                    if (diagnosticsEnabled)
+                                                                                        diagnosticStage.store(DiagnosticStage::ProcessingEntry, std::memory_order_relaxed);
+                                                                                });
+                        break;
+                    case SubchannelId::TwoD:
+                        skipDirtyFlushes = channelCtx.fermi2D.HandleMacroCall(method - engine::EngineMethodsEnd, argument, lastCall,
+                                                                              [&executor = channelCtx.executor, this] {
+                                                                                  if (diagnosticsEnabled)
+                                                                                      diagnosticStage.store(DiagnosticStage::WaitingForGpu, std::memory_order_relaxed);
+                                                                                  executor.Submit({}, true);
+                                                                                  if (diagnosticsEnabled)
+                                                                                      diagnosticStage.store(DiagnosticStage::ProcessingEntry, std::memory_order_relaxed);
+                                                                              });
+                        break;
+                    default:
+                        LOGW("Called method 0x{:X} out of bounds for engine 0x{:X}, args: 0x{:X}", method, subChannel, argumentValue);
+                        break;
+                }
             }
+        } catch (...) {
+            LOGE("GPFIFO dispatch failed: method=0x{:X}, subchannel={}, argument=0x{:08X}, lastCall={}",
+                 method, static_cast<u8>(subChannel), argumentValue, lastCall);
+            if (diagnosticsEnabled)
+                diagnosticStage.store(DiagnosticStage::Failed, std::memory_order_relaxed);
+            throw;
         }
     }
 
@@ -406,7 +416,7 @@ namespace skyline::soc::gm20b {
         AsyncLogger::UpdateTag();
 
         std::unique_lock lock{diagnosticMutex};
-        while (!diagnosticCondition.wait_for(lock, std::chrono::seconds(5), [this] {
+        while (!diagnosticCondition.wait_for(lock, std::chrono::seconds(1), [this] {
             return diagnosticStop.load(std::memory_order_acquire);
         })) {
             lock.unlock();
