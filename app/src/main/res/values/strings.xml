@@ -168,6 +168,8 @@
     <string name="validation_layer">Enable Validation Layer</string>
     <string name="validation_layer_enabled">The Vulkan validation layer is enabled, major slowdowns are to be expected</string>
     <string name="validation_layer_disabled">The Vulkan validation layer is disabled</string>
+    <string name="gpu_stall_diagnostics">GPU / GPFIFO Stall Diagnostics</string>
+    <string name="gpu_stall_diagnostics_desc">Logs a watchdog snapshot every 5 seconds with submitted and processed GPU commands, the active pushbuffer, and the last GPU method. Enable before launching the game, then share the log after the black screen.</string>
     <!-- Gpu Driver Activity -->
     <string name="gpu_driver">GPU Driver</string>
     <string name="add_gpu_driver">Add a GPU driver</string>
