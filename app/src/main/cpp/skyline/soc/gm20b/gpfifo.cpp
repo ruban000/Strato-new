@@ -2,6 +2,7 @@
 // Copyright © 2020 Skyline Team and Contributors (https://github.com/skyline-emu/)
 
 #include <gpu.h>
+#include <chrono>
 #include <common/signal.h>
 #include <common/settings.h>
 #include <loader/loader.h>
@@ -82,14 +83,30 @@ namespace skyline::soc::gm20b {
     };
     static_assert(sizeof(PushBufferMethodHeader) == sizeof(u32));
 
+    static u64 DiagnosticNowNs() {
+        return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+
     ChannelGpfifo::ChannelGpfifo(const DeviceState &state, ChannelContext &channelCtx, size_t numEntries) :
         state(state),
         gpfifoEngine(state.soc->host1x.syncpoints, channelCtx),
         channelCtx(channelCtx),
         gpEntries(numEntries),
-        thread(std::thread(&ChannelGpfifo::Run, this)) {}
+        diagnosticsEnabled{*state.settings->gpuStallDiagnostics},
+        thread(std::thread(&ChannelGpfifo::Run, this)) {
+        if (diagnosticsEnabled) {
+            diagnosticLastProgressNs.store(DiagnosticNowNs(), std::memory_order_relaxed);
+            diagnosticThread = std::thread(&ChannelGpfifo::DiagnosticRun, this);
+            LOGI("GPU stall diagnostics enabled: watchdog reports GPFIFO progress every 5 seconds");
+        }
+    }
 
     void ChannelGpfifo::SendFull(u32 method, GpfifoArgument argument, SubchannelId subChannel, bool lastCall) {
+        if (diagnosticsEnabled) {
+            diagnosticLastMethod.store(method, std::memory_order_relaxed);
+            diagnosticLastSubchannel.store(static_cast<u8>(subChannel), std::memory_order_relaxed);
+        }
         if (method < engine::GPFIFO::RegisterCount) {
             gpfifoEngine.CallMethod(method, *argument);
         } else if (method < engine::EngineMethodsEnd) { [[likely]]
@@ -98,14 +115,22 @@ namespace skyline::soc::gm20b {
             switch (subChannel) {
                 case SubchannelId::ThreeD:
                     skipDirtyFlushes = channelCtx.maxwell3D.HandleMacroCall(method - engine::EngineMethodsEnd, argument, lastCall,
-                                                                            [&executor = channelCtx.executor] {
+                                                                            [&executor = channelCtx.executor, this] {
+                                                                                if (diagnosticsEnabled)
+                                                                                    diagnosticStage.store(DiagnosticStage::WaitingForGpu, std::memory_order_relaxed);
                                                                                 executor.Submit({}, true);
+                                                                                if (diagnosticsEnabled)
+                                                                                    diagnosticStage.store(DiagnosticStage::ProcessingEntry, std::memory_order_relaxed);
                                                                             });
                     break;
                 case SubchannelId::TwoD:
                     skipDirtyFlushes = channelCtx.fermi2D.HandleMacroCall(method - engine::EngineMethodsEnd, argument, lastCall,
-                                                                          [&executor = channelCtx.executor] {
+                                                                          [&executor = channelCtx.executor, this] {
+                                                                              if (diagnosticsEnabled)
+                                                                                  diagnosticStage.store(DiagnosticStage::WaitingForGpu, std::memory_order_relaxed);
                                                                               executor.Submit({}, true);
+                                                                              if (diagnosticsEnabled)
+                                                                                  diagnosticStage.store(DiagnosticStage::ProcessingEntry, std::memory_order_relaxed);
                                                                           });
                     break;
                 default:
@@ -116,6 +141,10 @@ namespace skyline::soc::gm20b {
     }
 
     void ChannelGpfifo::SendPure(u32 method, u32 argument, SubchannelId subChannel) {
+        if (diagnosticsEnabled) {
+            diagnosticLastMethod.store(method, std::memory_order_relaxed);
+            diagnosticLastSubchannel.store(static_cast<u8>(subChannel), std::memory_order_relaxed);
+        }
         if (subChannel == SubchannelId::ThreeD) [[likely]] {
             channelCtx.maxwell3D.CallMethod(method, argument);
             return;
@@ -143,6 +172,10 @@ namespace skyline::soc::gm20b {
     }
 
     void ChannelGpfifo::SendPureBatchNonInc(u32 method, span<u32> arguments, SubchannelId subChannel) {
+        if (diagnosticsEnabled) {
+            diagnosticLastMethod.store(method, std::memory_order_relaxed);
+            diagnosticLastSubchannel.store(static_cast<u8>(subChannel), std::memory_order_relaxed);
+        }
         switch (subChannel) {
             case SubchannelId::ThreeD:
                 channelCtx.maxwell3D.CallMethodBatchNonInc(method, arguments);
@@ -367,6 +400,47 @@ namespace skyline::soc::gm20b {
         }
     }
 
+    void ChannelGpfifo::DiagnosticRun() {
+        if (int result{pthread_setname_np(pthread_self(), "GPFifoWatch")})
+            LOGW("Failed to set GPU diagnostics thread name: {}", strerror(result));
+        AsyncLogger::UpdateTag();
+
+        std::unique_lock lock{diagnosticMutex};
+        while (!diagnosticCondition.wait_for(lock, std::chrono::seconds(5), [this] {
+            return diagnosticStop.load(std::memory_order_acquire);
+        })) {
+            lock.unlock();
+
+            const u64 now{DiagnosticNowNs()};
+            const u64 submitted{diagnosticSubmittedEntries.load(std::memory_order_relaxed)};
+            const u64 processed{diagnosticProcessedEntries.load(std::memory_order_relaxed)};
+            const u64 lastPush{diagnosticLastPushNs.load(std::memory_order_relaxed)};
+            const u64 lastProgress{diagnosticLastProgressNs.load(std::memory_order_relaxed)};
+            const auto stage{diagnosticStage.load(std::memory_order_relaxed)};
+            const char *stageName{"waiting-for-entries"};
+            switch (stage) {
+                case DiagnosticStage::WaitingForEntries: stageName = "waiting-for-entries"; break;
+                case DiagnosticStage::ProcessingEntry: stageName = "processing-entry"; break;
+                case DiagnosticStage::WaitingForGpu: stageName = "waiting-for-gpu-completion"; break;
+                case DiagnosticStage::SubmittingBatch: stageName = "submitting-gpu-batch"; break;
+                case DiagnosticStage::Failed: stageName = "failed"; break;
+            }
+
+            const auto lastPushAge{lastPush ? fmt::format("{} ms", (now - lastPush) / 1'000'000) : std::string{"never"}};
+            const u64 progressAgeMs{lastProgress ? (now - lastProgress) / 1'000'000 : 0};
+            const u64 pending{submitted > processed ? submitted - processed : 0};
+            LOGI("GPU STALL WATCHDOG: stage={}, GPFIFO entries submitted={}, processed={}, pending={}, GPU batches submitted={}, active entry=0x{:X} ({} words), last method=0x{:X}, subchannel={}, last push={} ago, last progress={} ms ago",
+                 stageName, submitted, processed, pending,
+                 diagnosticSubmittedBatches.load(std::memory_order_relaxed),
+                 diagnosticCurrentAddress.load(std::memory_order_relaxed),
+                 diagnosticCurrentSize.load(std::memory_order_relaxed),
+                 diagnosticLastMethod.load(std::memory_order_relaxed),
+                 diagnosticLastSubchannel.load(std::memory_order_relaxed),
+                 lastPushAge, progressAgeMs);
+
+            lock.lock();
+        }
+    }
     void ChannelGpfifo::Run() {
         if (int result{pthread_setname_np(pthread_self(), "GPFIFO")})
             LOGW("Failed to set the thread name: {}", strerror(result));
@@ -377,6 +451,11 @@ namespace skyline::soc::gm20b {
 
             gpEntries.Process([this, &channelLocked](GpEntry gpEntry) {
                 LOGD("Processing pushbuffer: 0x{:X}, Size: 0x{:X}", gpEntry.Address(), +gpEntry.size);
+                if (diagnosticsEnabled) {
+                    diagnosticStage.store(DiagnosticStage::ProcessingEntry, std::memory_order_relaxed);
+                    diagnosticCurrentAddress.store(gpEntry.Address(), std::memory_order_relaxed);
+                    diagnosticCurrentSize.store(gpEntry.size, std::memory_order_relaxed);
+                }
 
                 if (!channelLocked) {
                     channelCtx.Lock();
@@ -384,26 +463,46 @@ namespace skyline::soc::gm20b {
                 }
 
                 Process(gpEntry);
+                if (diagnosticsEnabled) {
+                    diagnosticProcessedEntries.fetch_add(1, std::memory_order_relaxed);
+                    diagnosticLastProgressNs.store(DiagnosticNowNs(), std::memory_order_relaxed);
+                    diagnosticCurrentAddress.store(0, std::memory_order_relaxed);
+                    diagnosticCurrentSize.store(0, std::memory_order_relaxed);
+                }
             }, [this, &channelLocked]() {
                 // If we run out of GpEntries to process ensure we submit any remaining GPU work before waiting for more to arrive
                 LOGD("Finished processing pushbuffer batch");
+                if (diagnosticsEnabled)
+                    diagnosticStage.store(DiagnosticStage::SubmittingBatch, std::memory_order_relaxed);
                 if (channelLocked) {
                     channelCtx.executor.Submit();
                     channelCtx.Unlock();
                     channelLocked = false;
+                    if (diagnosticsEnabled) {
+                        diagnosticSubmittedBatches.fetch_add(1, std::memory_order_relaxed);
+                        diagnosticLastProgressNs.store(DiagnosticNowNs(), std::memory_order_relaxed);
+                    }
                 }
+                if (diagnosticsEnabled)
+                    diagnosticStage.store(DiagnosticStage::WaitingForEntries, std::memory_order_relaxed);
             });
         } catch (const signal::SignalException &e) {
+            if (diagnosticsEnabled)
+                diagnosticStage.store(DiagnosticStage::Failed, std::memory_order_relaxed);
             if (e.signal != SIGINT) {
                 LOGE("{}\nStack Trace:{}", e.what(), state.loader->GetStackTrace(e.frames));
                 signal::BlockSignal({SIGINT});
                 state.process->Kill(false);
             }
         } catch (const exception &e) {
+            if (diagnosticsEnabled)
+                diagnosticStage.store(DiagnosticStage::Failed, std::memory_order_relaxed);
             LOGENF("{}\nStack Trace:{}", e.what(), state.loader->GetStackTrace(e.frames));
             signal::BlockSignal({SIGINT});
             state.process->Kill(false);
         } catch (const std::exception &e) {
+            if (diagnosticsEnabled)
+                diagnosticStage.store(DiagnosticStage::Failed, std::memory_order_relaxed);
             LOGE("{}", e.what());
             signal::BlockSignal({SIGINT});
             state.process->Kill(false);
@@ -411,14 +510,27 @@ namespace skyline::soc::gm20b {
     }
 
     void ChannelGpfifo::Push(span<GpEntry> entries) {
+        if (diagnosticsEnabled) {
+            diagnosticSubmittedEntries.fetch_add(entries.size(), std::memory_order_relaxed);
+            diagnosticLastPushNs.store(DiagnosticNowNs(), std::memory_order_relaxed);
+        }
         gpEntries.Append(entries);
     }
 
     void ChannelGpfifo::Push(GpEntry entry) {
+        if (diagnosticsEnabled) {
+            diagnosticSubmittedEntries.fetch_add(1, std::memory_order_relaxed);
+            diagnosticLastPushNs.store(DiagnosticNowNs(), std::memory_order_relaxed);
+        }
         gpEntries.Push(entry);
     }
 
     ChannelGpfifo::~ChannelGpfifo() {
+        if (diagnosticThread.joinable()) {
+            diagnosticStop.store(true, std::memory_order_release);
+            diagnosticCondition.notify_all();
+            diagnosticThread.join();
+        }
         if (thread.joinable()) {
             pthread_kill(thread.native_handle(), SIGINT);
             thread.join();
