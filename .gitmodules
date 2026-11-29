@@ -42,7 +42,7 @@
 	url = https://github.com/strato-emu/sirit.git
 [submodule "Shader Compiler"]
 	path = app/libraries/shader-compiler
-	url = https://github.com/strato-emu/shader-compiler.git
+	url = https://github.com/ruban000/shader-compiler.git
 [submodule "libadrenotools"]
 	path = app/libraries/adrenotools
 	url = https://github.com/bylaws/libadrenotools/
