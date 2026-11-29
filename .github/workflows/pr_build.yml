@@ -1,4 +1,4 @@
-# Build and upload diagnostic APKs for pull requests
+# Build and upload one installable APK for pull requests
 name: PR Build
 
 on:
