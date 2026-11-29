@@ -44,8 +44,8 @@ jobs:
           source = source.replace(old_signature, new_signature, 1)
 
           pattern = re.compile(
-              r"    const IR::U32 handle\\{is_bindless != 0 \\? v\\.X\\(bindless_reg\\)\\s*"
-              r": v\\.ir\\.Imm32\\(static_cast<u32>\\(bound_offset \\* 4\\)\\)\\};"
+              r"    const IR::U32 handle\{is_bindless != 0 \? v\.X\(bindless_reg\)\s*"
+              r": v\.ir\.Imm32\(static_cast<u32>\(bound_offset \* 4\)\)\};"
           )
           source, count = pattern.subn(
               "    const IR::U32 handle = is_bindless ? v.X(*bindless_reg) : v.ir.Imm32(u32(bound_offset * 4));",
@@ -54,7 +54,7 @@ jobs:
           assert count == 1, "ImageAtomOp handle expression did not match"
 
           start = source.index("void TranslatorVisitor::SURED(u64 insn) {")
-          end = source.index("\\n}\\n\\n} // namespace Shader::Maxwell", start) + 2
+          end = source.index("\n}\n\n} // namespace Shader::Maxwell", start) + 2
           fixed_sured = """void TranslatorVisitor::SURED(u64 insn) {
               // SURED has no bindless register; its handle is a binding offset.
               union {
