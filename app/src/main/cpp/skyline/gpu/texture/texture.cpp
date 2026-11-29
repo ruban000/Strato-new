@@ -967,7 +967,8 @@ namespace skyline::gpu {
             lCycle->Wait(); // We block till the copy is complete
 
             // Make GPU-written data visible to the CPU when the staging allocation is not host-coherent.
-            ThrowOnFail(vmaInvalidateAllocation(downloadStagingBuffer->vmaAllocator, downloadStagingBuffer->vmaAllocation, 0, VK_WHOLE_SIZE));
+            if (vmaInvalidateAllocation(downloadStagingBuffer->vmaAllocator, downloadStagingBuffer->vmaAllocation, 0, VK_WHOLE_SIZE) != VK_SUCCESS)
+                throw exception("Failed to invalidate texture readback staging allocation");
 
             CopyToGuest(downloadStagingBuffer->data());
         } else if (tiling == vk::ImageTiling::eLinear) {
