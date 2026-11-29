@@ -10,6 +10,15 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Restore Git repository and submodule object cache
+        uses: actions/cache@v4
+        with:
+          path: .git
+          key: ${{ runner.os }}-git-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-git-${{ github.ref_name }}-
+            ${{ runner.os }}-git-
+
       - name: Git Checkout
         uses: actions/checkout@v4
         with:
