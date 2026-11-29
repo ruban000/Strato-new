@@ -77,7 +77,7 @@ android {
             debuggable true
             externalNativeBuild {
                 cmake {
-                    arguments "-DCMAKE_BUILD_TYPE=RELEASE"
+                    arguments "-DCMAKE_BUILD_TYPE=RELEASE", "-DCMAKE_C_COMPILER_LAUNCHER=ccache", "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
                 }
             }
             minifyEnabled true
