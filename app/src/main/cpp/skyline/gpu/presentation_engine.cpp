@@ -82,10 +82,9 @@ namespace skyline::gpu {
         static std::atomic<u64> diagnosticFrameCount{};
         const u64 diagnosticFrame{diagnosticFrameCount.fetch_add(1, std::memory_order_relaxed)};
         if (diagnosticFrame < 5 || diagnosticFrame % 120 == 0)
-            LOGI("PRESENT_DIAG frame={} stage=begin texture={}x{} format={} surface={}",
+            LOGI("PRESENT_DIAG frame={} stage=begin texture={}x{} format={}",
                  diagnosticFrame, frame.textureView->texture->dimensions.width,
-                 frame.textureView->texture->dimensions.height, static_cast<u32>(frame.textureView->format),
-                 vkSurface.has_value());
+                 frame.textureView->texture->dimensions.height, static_cast<u32>(frame.textureView->format));
         std::unique_lock lock(mutex);
         surfaceCondition.wait(lock, [this]() { return vkSurface.has_value(); });
 
@@ -197,7 +196,7 @@ namespace skyline::gpu {
             if (diagnosticFrame < 5 || presentResult != vk::Result::eSuccess)
                 LOGI("PRESENT_DIAG frame={} stage=queue_present result={}", diagnosticFrame, vk::to_string(presentResult));
             if (presentResult != vk::Result::eSuccess && presentResult != vk::Result::eSuboptimalKHR)
-                throw exception("PRESENT_DIAG vkQueuePresentKHR failed: {}", vk::to_string(presentResult));
+                LOGW("PRESENT_DIAG vkQueuePresentKHR returned {}", vk::to_string(presentResult));
             // Suboptimal images are handled by the existing transform path.
         }
 
