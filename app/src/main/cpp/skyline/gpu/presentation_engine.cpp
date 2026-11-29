@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright © 2020 Skyline Team and Contributors (https://github.com/skyline-emu/)
 
+#include <atomic>
 #include <android/native_window_jni.h>
 #include <common/settings.h>
 #include <common/signal.h>
@@ -78,10 +79,18 @@ namespace skyline::gpu {
     }
 
     void PresentationEngine::PresentFrame(const PresentableFrame &frame) {
+        static std::atomic<u64> diagnosticFrameCount{};
+        const u64 diagnosticFrame{diagnosticFrameCount.fetch_add(1, std::memory_order_relaxed)};
+        if (diagnosticFrame < 5 || diagnosticFrame % 120 == 0)
+            LOGI("PRESENT_DIAG frame={} stage=begin texture={}x{} format={}",
+                 diagnosticFrame, frame.textureView->texture->dimensions.width,
+                 frame.textureView->texture->dimensions.height, static_cast<u32>(frame.textureView->format));
         std::unique_lock lock(mutex);
         surfaceCondition.wait(lock, [this]() { return vkSurface.has_value(); });
 
         frame.fence.Wait(state.soc->host1x);
+        if (diagnosticFrame < 5)
+            LOGI("PRESENT_DIAG frame={} stage=fence_ready", diagnosticFrame);
 
         std::scoped_lock textureLock(*frame.textureView);
 
@@ -121,6 +130,9 @@ namespace skyline::gpu {
                 throw exception("vkAcquireNextImageKHR returned an unhandled result '{}'", vk::to_string(nextImage.first));
         }
 
+        if (diagnosticFrame < 5)
+            LOGI("PRESENT_DIAG frame={} stage=swapchain_acquired image={} result={}",
+                 diagnosticFrame, nextImage.second, vk::to_string(nextImage.first));
         auto &nextImageTexture{images.at(nextImage.second)};
         auto &presentSemaphore{presentSemaphores[nextImage.second]};
 
@@ -174,13 +186,18 @@ namespace skyline::gpu {
 
         {
             std::scoped_lock queueLock{gpu.queueMutex};
-            std::ignore = gpu.vkQueue.presentKHR(vk::PresentInfoKHR{
+            auto presentResult{gpu.vkQueue.presentKHR(vk::PresentInfoKHR{
                 .swapchainCount = 1,
                 .pSwapchains = &**vkSwapchain,
                 .pImageIndices = &nextImage.second,
                 .waitSemaphoreCount = 1,
                 .pWaitSemaphores = &*presentSemaphore,
-            }); // We don't care about suboptimal images as they are caused by not respecting the transform hint, we handle transformations externally
+            })};
+            if (diagnosticFrame < 5 || presentResult != vk::Result::eSuccess)
+                LOGI("PRESENT_DIAG frame={} stage=queue_present result={}", diagnosticFrame, vk::to_string(presentResult));
+            if (presentResult != vk::Result::eSuccess && presentResult != vk::Result::eSuboptimalKHR)
+                LOGW("PRESENT_DIAG vkQueuePresentKHR returned {}", vk::to_string(presentResult));
+            // Suboptimal images are handled by the existing transform path.
         }
 
         timestamp = (timestamp && !*state.settings->disableFrameThrottling) ? timestamp : getMonotonicNsNow(); // We tie FPS to the submission time rather than presentation timestamp, if we don't have the presentation timestamp available or if frame throttling is disabled as we want the maximum measured FPS to not be restricted to the refresh rate
@@ -370,6 +387,11 @@ namespace skyline::gpu {
     }
 
     u64 PresentationEngine::Present(const std::shared_ptr<TextureView> &texture, i64 timestamp, i64 swapInterval, AndroidRect crop, NativeWindowScalingMode scalingMode, NativeWindowTransform transform, skyline::service::hosbinder::AndroidFence fence, const std::function<void()> &presentCallback) {
+        static std::atomic<u64> queuedFrameCount{};
+        const u64 queuedFrame{queuedFrameCount.fetch_add(1, std::memory_order_relaxed)};
+        if (queuedFrame < 5 || queuedFrame % 120 == 0)
+            LOGI("PRESENT_DIAG frame={} stage=enqueue texture={}x{} interval={}",
+                 queuedFrame, texture->texture->dimensions.width, texture->texture->dimensions.height, swapInterval);
         if (!vkSurface.has_value()) {
             // We want this function to generally (not necessarily always) block when a surface is not present to implicitly pause the game
             std::unique_lock lock{mutex};
