@@ -50,6 +50,18 @@ namespace skyline::service::nvdrv::device::nvhost {
         return PosixResult::Success;
     }
 
+    PosixResult CtrlGpu::GetVsmsMapping3(span<u8> inlineBuffer, InOut<u64>) {
+        // Switch 2 returns one {GPC, TPC} byte pair for each virtual SM.
+        // The SDK treats the 0xC0C0 sentinel as a failed mapping, so populate
+        // every requested entry. This emulates one GPC with two SMs per TPC.
+        for (size_t i{}; i + 1 < inlineBuffer.size(); i += 2) {
+            inlineBuffer[i] = 0;
+            inlineBuffer[i + 1] = static_cast<u8>(i / 4);
+        }
+
+        return PosixResult::Success;
+    }
+
     PosixResult CtrlGpu::GetActiveSlotMask(Out<u32> slot, Out<u32> mask) {
         slot = 0x7;
         mask = 0x1;
@@ -98,6 +110,8 @@ namespace skyline::service::nvdrv::device::nvhost {
                                GetCharacteristics3, ARGS(InOut<u64>, In<u64>, Out<GpuCharacteristics>))
         INLINE_IOCTL_CASE_ARGS(INOUT, SIZE(0x18), MAGIC(CtrlGpuMagic), FUNC(0x6),
                                GetTpcMasks3,        ARGS(In<u32>, Pad<u32, 3>, Out<u32>))
+        INLINE_IOCTL_CASE_ARGS(INOUT, SIZE(0x8),  MAGIC(CtrlGpuMagic), FUNC(0x13),
+                               GetVsmsMapping3,    ARGS(InOut<u64>))
     )
 #include <services/nvdrv/devices/deserialisation/macro_undef.inc>
 // @fmt:on
