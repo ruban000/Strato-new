@@ -61,14 +61,13 @@ android {
         release {
             def keystorePassword = System.getenv("KEYSTORE_PASSWORD")
             def keystoreFile = rootProject.file("strato-release.jks")
-            if (keystorePassword == null || keystorePassword.isEmpty() || !keystoreFile.exists()) {
-                throw new GradleException("Release signing secrets are missing. Configure KEYSTORE_PASSWORD and KEYSTORE_BASE64 in GitHub Actions.")
+            if (keystorePassword != null && !keystorePassword.isEmpty() && keystoreFile.exists()) {
+                storeFile keystoreFile
+                storePassword keystorePassword
+                keyAlias "strato-release"
+                keyPassword keystorePassword
+                storeType "JKS"
             }
-            storeFile keystoreFile
-            storePassword keystorePassword
-            keyAlias "strato-release"
-            keyPassword keystorePassword
-            storeType "JKS"
         }
     }
 
@@ -83,7 +82,10 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.release
+            // Use the private release key when available; otherwise allow CI test builds
+            // to use the standard debug key. Debug-signed APKs are not upgrade-compatible.
+            signingConfig (System.getenv("KEYSTORE_PASSWORD") && rootProject.file("strato-release.jks").exists()
+                    ? signingConfigs.release : signingConfigs.debug)
             manifestPlaceholders["emulationProcess"] = ":emulationProcess"
         }
 
@@ -164,7 +166,7 @@ dependencies {
     implementation 'androidx.preference:preference-ktx:1.2.1'
     implementation 'androidx.activity:activity-ktx:1.8.2'
     implementation 'com.google.android.material:material:1.10.0'
-    implementation 'androidx.documentfile:documentfile:1.0.1'
+    implementation 'androidx.documentfile:documentfile:1.0.0'
     implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
     implementation 'androidx.window:window:1.2.0'
     implementation "androidx.lifecycle:lifecycle-viewmodel-ktx:2.6.2"
@@ -274,4 +276,3 @@ def getGitBranch() {
 
     return branch
 }
-
