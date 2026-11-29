@@ -519,7 +519,7 @@ namespace skyline::soc::gm20b::engine::maxwell3d {
     }
 
     void Maxwell3D::CallMethodFromMacro(u32 method, u32 argument) {
-        HandleMethod(method, argument);
+        CallMethod(method, argument);
     }
 
     u32 Maxwell3D::ReadMethodFromMacro(u32 method) {
