@@ -26,13 +26,47 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Apply Eden SURED opcode fix
+      - name: Apply Eden SURED shader decoding fix
         run: |
-          FILE="app/libraries/shader-compiler/frontend/maxwell/translate/impl/surface_atomic_operations.cpp"
-          grep -n 'BitField<21, 3, AtomicOp> op;' "$FILE"
-          sed -i 's/BitField<21, 3, AtomicOp> op;/BitField<24, 3, AtomicOp> op;/' "$FILE"
-          grep -n 'BitField<24, 3, AtomicOp> op;' "$FILE"
+          python3 - <<'PY'
+          from pathlib import Path
 
+          path = Path("app/libraries/shader-compiler/frontend/maxwell/translate/impl/surface_atomic_operations.cpp")
+          source = path.read_text()
+
+          old_signature = "IR::Reg bindless_reg, AtomicOp op, Clamp clamp, Size size, Type type,"
+          new_signature = "std::optional<IR::Reg> bindless_reg, AtomicOp op, Clamp clamp, Size size, Type type,"
+          assert source.count(old_signature) == 1, "Unexpected ImageAtomOp signature"
+          source = source.replace(old_signature, new_signature, 1)
+
+          old_handle = """    const IR::U32 handle{is_bindless != 0 ? v.X(bindless_reg)
+                                          : v.ir.Imm32(static_cast<u32>(bound_offset * 4))};"""
+          new_handle = """    const IR::U32 handle = is_bindless ? v.X(*bindless_reg) : v.ir.Imm32(u32(bound_offset * 4));"""
+          assert source.count(old_handle) == 1, "Unexpected ImageAtomOp handle expression"
+          source = source.replace(old_handle, new_handle, 1)
+
+          start = source.index("void TranslatorVisitor::SURED(u64 insn) {")
+          end = source.index("\n}\n\n} // namespace Shader::Maxwell", start) + 2
+          source = source[:start] + """void TranslatorVisitor::SURED(u64 insn) {
+              // SURED has no bindless register; its handle is a binding offset.
+              union {
+                  u64 raw;
+                  BitField<24, 3, AtomicOp> op;
+                  BitField<33, 3, Type> type;
+                  BitField<20, 3, Size> size;
+                  BitField<49, 2, Clamp> clamp;
+                  BitField<0, 8, IR::Reg> operand_reg;
+                  BitField<8, 8, IR::Reg> coord_reg;
+                  BitField<36, 13, u64> bound_offset;
+              } const sured{insn};
+              ImageAtomOp(*this, IR::Reg::RZ, sured.operand_reg, sured.coord_reg, std::nullopt,
+                          sured.op, sured.clamp, sured.size, sured.type, sured.bound_offset,
+                          false, false);
+          }""" + source[end:]
+
+          path.write_text(source)
+          print("Applied corrected SURED bitfields and bound-handle decoding.")
+          PY
       - name: Restore CCache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
