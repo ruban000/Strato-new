@@ -15,6 +15,46 @@
 #include "nce.h"
 
 namespace skyline::nce {
+    namespace {
+        // Linux exposes ESR_EL1 to signal handlers as an optional record in
+        // sigcontext::__reserved. WnR (bit 6) distinguishes data reads from writes.
+        bool IsWriteFault(const ucontext *ctx) {
+#if defined(__aarch64__)
+            struct ContextHeader {
+                u32 magic;
+                u32 size;
+            };
+            struct EsrContext {
+                ContextHeader head;
+                u64 esr;
+            };
+
+            constexpr u32 EsrMagic{0x45535201};
+            const auto *cursor{ctx->uc_mcontext.__reserved};
+            const auto *end{cursor + sizeof(ctx->uc_mcontext.__reserved)};
+            while (cursor + sizeof(ContextHeader) <= end) {
+                ContextHeader header{};
+                std::memcpy(&header, cursor, sizeof(header));
+                if (!header.magic || !header.size)
+                    break;
+                if (header.size < sizeof(ContextHeader) || cursor + header.size > end)
+                    break;
+                if (header.magic == EsrMagic && header.size >= sizeof(EsrContext)) {
+                    EsrContext esrContext{};
+                    std::memcpy(&esrContext, cursor, sizeof(esrContext));
+                    const u32 exceptionClass{static_cast<u32>((esrContext.esr >> 26) & 0x3F)};
+                    if (exceptionClass == 0x24 || exceptionClass == 0x25)
+                        return (esrContext.esr & (1ULL << 6)) != 0;
+                    break;
+                }
+                cursor += header.size;
+            }
+#endif
+            // Preserve the previous conservative behavior if ESR is unavailable
+            // or the signal did not originate from an ARM64 data abort.
+            return true;
+        }
+    }
     NCE::ExitException::ExitException(bool killAllThreads) : killAllThreads(killAllThreads) {}
 
     const char *NCE::ExitException::what() const noexcept {
@@ -150,7 +190,7 @@ namespace skyline::nce {
 
         if (signal == SIGSEGV)
             // If we get a guest access violation then we want to handle any accesses that may be from a trapped region
-            if (TrapManager::TrapHandler(reinterpret_cast<u8 *>(info->si_addr), true))
+            if (TrapManager::TrapHandler(reinterpret_cast<u8 *>(info->si_addr), IsWriteFault(ctx)))
                 return;
 
         if (signal != SIGINT) {
@@ -181,7 +221,7 @@ namespace skyline::nce {
     }
 
     void NCE::HostSignalHandler(int signal, siginfo *info, ucontext *ctx) {
-        if (TrapManager::TrapHandler(reinterpret_cast<u8 *>(info->si_addr), true))
+        if (TrapManager::TrapHandler(reinterpret_cast<u8 *>(info->si_addr), IsWriteFault(ctx)))
             return;
 
         bool runningUnderDebugger{[]() {
