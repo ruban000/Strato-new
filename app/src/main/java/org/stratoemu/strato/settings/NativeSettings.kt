@@ -47,6 +47,7 @@ data class NativeSettings(
     // Debug
     var logLevel : Int,
     var validationLayer : Boolean,
+    var gpuStallDiagnostics : Boolean,
     var resolutionScale : Int = 2
 ) {
     constructor(context : Context, pref : EmulationSettings) : this(
@@ -72,6 +73,7 @@ data class NativeSettings(
         pref.disableSubgroupShuffle,
         pref.logLevel,
         BuildConfig.BUILD_TYPE != "release" && pref.validationLayer,
+        pref.gpuStallDiagnostics,
         pref.resolutionScale
     )
 

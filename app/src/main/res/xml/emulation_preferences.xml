@@ -201,6 +201,11 @@
             app:key="validation_layer"
             app:isPreferenceVisible="false"
             app:title="@string/validation_layer" />
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:summary="@string/gpu_stall_diagnostics_desc"
+            app:key="gpu_stall_diagnostics"
+            app:title="@string/gpu_stall_diagnostics" />
     </PreferenceCategory>
 </androidx.preference.PreferenceScreen>
 

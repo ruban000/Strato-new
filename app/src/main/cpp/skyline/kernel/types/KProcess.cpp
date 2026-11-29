@@ -52,6 +52,36 @@ namespace skyline::kernel::type {
         }
     }
 
+    void KProcess::LogThreadDiagnostics() {
+        std::scoped_lock processLock{threadMutex};
+        for (const auto &thread : threads) {
+            bool running, ready, killed;
+            {
+                std::scoped_lock statusLock{thread->statusMutex};
+                running = thread->running;
+                ready = thread->ready;
+                killed = thread->killed;
+            }
+
+            void *waitMutex{};
+            void *waitCondition{};
+            void *wakeObject{};
+            size_t waitingOnId{};
+            {
+                std::scoped_lock waiterLock{thread->waiterMutex};
+                waitMutex = thread->waitMutex;
+                waitCondition = thread->waitConditionVariable;
+                wakeObject = thread->wakeObject;
+                if (thread->waitThread)
+                    waitingOnId = thread->waitThread->id;
+            }
+
+            LOGI("HOS THREAD STATE: id={}, running={}, ready={}, killed={}, priority={}, waitMutex={}, waitCondition={}, wakeObject={}, waitingOnThread={}",
+                 thread->id, running, ready, killed, thread->priority.load(std::memory_order_relaxed),
+                 fmt::ptr(waitMutex), fmt::ptr(waitCondition), fmt::ptr(wakeObject), waitingOnId);
+        }
+    }
+
     void KProcess::InitializeHeapTls() {
         constexpr size_t DefaultHeapSize{0x200000};
         memory.MapHeapMemory(span<u8>{state.process->memory.heap.guest.data(), DefaultHeapSize});

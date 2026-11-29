@@ -4,6 +4,9 @@
 #pragma once
 
 #include <common/circular_queue.h>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <soc/gm20b/macro/macro_state.h>
 #include "engines/gpfifo.h"
 
@@ -110,6 +113,23 @@ namespace skyline::soc::gm20b {
         std::vector<u32> pushBufferData; //!< Persistent vector storing pushbuffer data to avoid constant reallocations
         bool skipDirtyFlushes{}; //!< If GPU flushing should be skipped when fetching pushbuffer contents
 
+        enum class DiagnosticStage : u8 { WaitingForEntries, ProcessingEntry, WaitingForGpu, SubmittingBatch, Failed };
+        bool diagnosticsEnabled{};
+        std::atomic<u64> diagnosticSubmittedEntries{};
+        std::atomic<u64> diagnosticProcessedEntries{};
+        std::atomic<u64> diagnosticSubmittedBatches{};
+        std::atomic<u64> diagnosticLastPushNs{};
+        std::atomic<u64> diagnosticLastProgressNs{};
+        std::atomic<u64> diagnosticCurrentAddress{};
+        std::atomic<u32> diagnosticCurrentSize{};
+        std::atomic<u32> diagnosticLastMethod{};
+        std::atomic<u8> diagnosticLastSubchannel{};
+        std::atomic<DiagnosticStage> diagnosticStage{DiagnosticStage::WaitingForEntries};
+        std::atomic<bool> diagnosticStop{};
+        std::mutex diagnosticMutex;
+        std::condition_variable diagnosticCondition;
+        std::thread diagnosticThread;
+
         /**
          * @brief Holds the required state in order to resume a method started from one call to `Process` in another
          * @note This is needed as games (especially OpenGL ones) can split method entries over multiple GpEntries
@@ -155,6 +175,7 @@ namespace skyline::soc::gm20b {
          * @brief Executes all pending entries in the FIFO and polls for more
          */
         void Run();
+        void DiagnosticRun();
 
       public:
         /**

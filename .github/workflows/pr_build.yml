@@ -1,4 +1,4 @@
-# A workflow to build and upload APKs for pull requests
+# Build and upload one installable APK for pull requests
 name: PR Build
 
 on:
@@ -6,7 +6,6 @@ on:
     types: [ opened, synchronize, reopened ]
     branches: [ main, master ]
 
-# Only allow the latest build to run for a given PR, and cancel any previous builds
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -18,27 +17,127 @@ jobs:
       - name: Git Checkout
         uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: false
+          fetch-depth: 0
+
+      - name: Restore Git Submodule Cache
+        uses: actions/cache@v4
+        with:
+          path: .git/modules
+          key: ${{ runner.os }}-submodules-${{ hashFiles('.gitmodules') }}
+          restore-keys: |
+            ${{ runner.os }}-submodules-
+
+      - name: Initialize Git Submodules
+        run: git submodule update --init --recursive
+
+      - name: Apply upstream SURED encoding fix
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("app/libraries/shader-compiler/frontend/maxwell/translate/impl/surface_atomic_operations.cpp")
+          source = path.read_text()
+
+          old_signature = "IR::Reg bindless_reg, AtomicOp op, Clamp clamp, Size size, Type type,"
+          new_signature = "std::optional<IR::Reg> bindless_reg, AtomicOp op, Clamp clamp, Size size, Type type,"
+          assert source.count(old_signature) == 1, "ImageAtomOp signature did not match"
+          source = source.replace(old_signature, new_signature, 1)
+
+          pattern = re.compile(
+              r"    const IR::U32 handle\{is_bindless != 0 \? v\.X\(bindless_reg\)\s*"
+              r": v\.ir\.Imm32\(static_cast<u32>\(bound_offset \* 4\)\)\};"
+          )
+          source, count = pattern.subn(
+              "    const IR::U32 handle = is_bindless ? v.X(*bindless_reg) : v.ir.Imm32(u32(bound_offset * 4));",
+              source, count=1
+          )
+          assert count == 1, "ImageAtomOp handle expression did not match"
+
+          start = source.index("void TranslatorVisitor::SURED(u64 insn) {")
+          end = source.index("\n}\n\n} // namespace Shader::Maxwell", start) + 2
+          fixed_sured = """void TranslatorVisitor::SURED(u64 insn) {
+              // SURED has no bindless register; its handle is a binding offset.
+              union {
+                  u64 raw;
+                  BitField<24, 3, AtomicOp> op;
+                  BitField<33, 3, Type> type;
+                  BitField<20, 3, Size> size;
+                  BitField<49, 2, Clamp> clamp;
+                  BitField<0, 8, IR::Reg> operand_reg;
+                  BitField<8, 8, IR::Reg> coord_reg;
+                  BitField<36, 13, u64> bound_offset;
+              } const sured{insn};
+              ImageAtomOp(*this, IR::Reg::RZ, sured.operand_reg, sured.coord_reg, std::nullopt,
+                          sured.op, sured.clamp, sured.size, sured.type, sured.bound_offset,
+                          false, false);
+          }"""
+          source = source[:start] + fixed_sured + source[end:]
+
+          # SURED type 4 is ARRAY_2D. Include its array-layer coordinate,
+          # matching the coordinate decoding already used by SULD.
+          old_coords = """IR::Value MakeCoords(TranslatorVisitor& v, IR::Reg reg, Type type) {
+              switch (type) {
+              case Type::_1D:
+              case Type::BUFFER_1D:
+                  return v.X(reg);
+              case Type::_2D:
+                  return v.ir.CompositeConstruct(v.X(reg), v.X(reg + 1));
+              case Type::_3D:
+                  return v.ir.CompositeConstruct(v.X(reg), v.X(reg + 1), v.X(reg + 2));
+              default:
+                  break;
+              }
+              throw NotImplementedException("Invalid type {}", type);
+          }"""
+          new_coords = """IR::Value MakeCoords(TranslatorVisitor& v, IR::Reg reg, Type type) {
+              const auto array{[&](int index) {
+                  return v.ir.BitFieldExtract(v.X(reg + index), v.ir.Imm32(0), v.ir.Imm32(16));
+              }};
+              switch (type) {
+              case Type::_1D:
+              case Type::BUFFER_1D:
+                  return v.X(reg);
+              case Type::ARRAY_1D:
+                  return v.ir.CompositeConstruct(v.X(reg), array(1));
+              case Type::_2D:
+                  return v.ir.CompositeConstruct(v.X(reg), v.X(reg + 1));
+              case Type::ARRAY_2D:
+                  return v.ir.CompositeConstruct(v.X(reg), v.X(reg + 1), array(2));
+              case Type::_3D:
+                  return v.ir.CompositeConstruct(v.X(reg), v.X(reg + 1), v.X(reg + 2));
+              }
+              throw NotImplementedException("Invalid type {}", type);
+          }"""
+          assert source.count(old_coords) == 1, "SURED coordinate decoder did not match"
+          source = source.replace(old_coords, new_coords, 1)
+
+          assert "BitField<21, 3, AtomicOp> op;" not in fixed_sured
+          assert "sured.bindless_reg" not in fixed_sured
+          path.write_text(source)
+          print("Applied upstream SURED encoding correction.")
+          PY
 
       - name: Restore CCache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          max-size: 3Gi
+          max-size: 10Gi
 
       - name: Restore Gradle Cache
         uses: actions/cache@v4
         with:
-          path: ~/.gradle/
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/build.gradle') }}-${{ hashFiles('app/**/*.xml') }}-${{ hashFiles('app/**.kt', 'app/**.java') }}
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle', '**/*.gradle.kts', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-${{ hashFiles('**/build.gradle') }}-${{ hashFiles('app/**/*.xml') }}-
-            ${{ runner.os }}-gradle-${{ hashFiles('**/build.gradle') }}-
             ${{ runner.os }}-gradle-
 
       - name: Install Java 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin' # Temurin should come pre-installed on GitHub-hosted runners
+          distribution: 'temurin'
           java-version: '17'
 
       - name: Install Ninja Build
@@ -50,26 +149,18 @@ jobs:
         env:
           CMAKE_C_COMPILER_LAUNCHER: "ccache"
           CMAKE_CXX_COMPILER_LAUNCHER: "ccache"
-          CCACHE_COMPILERCHECK: "string:${{ env.NDK_VERSION }}" # Use NDK version instead of compiler timestamp
+          CCACHE_COMPILERCHECK: "content"
           PR_NUMBER: ${{ github.event.number }}
-        run: ./gradlew --no-daemon --stacktrace --build-cache --parallel --configure-on-demand assembleDevRelease assembleDevReldebug
+        run: ./gradlew --no-daemon --stacktrace --build-cache --parallel --configure-on-demand assembleDevRelease
 
       - name: Rename APKs
-        if: ${{ vars.UPLOAD_PR_ARTIFACTS == 'true' }}
         run: |
-          mv app/build/outputs/apk/dev/release/app-dev-release.apk strato-pr${{ github.event.number }}-release.apk
-          mv app/build/outputs/apk/dev/reldebug/app-dev-reldebug.apk strato-pr${{ github.event.number }}-reldebug.apk
+          mv app/build/outputs/apk/dev/release/app-dev-release.apk strato-pr${{ github.event.number }}.apk
 
-      - name: Upload Release APK
-        if: ${{ vars.UPLOAD_PR_ARTIFACTS == 'true' }}
+      - name: Upload single APK
         uses: actions/upload-artifact@v4
         with:
-          name: strato-pr${{ github.event.number }}-release.apk
-          path: strato-pr${{ github.event.number }}-release.apk
-
-      - name: Upload Debug APK
-        if: ${{ vars.UPLOAD_PR_ARTIFACTS == 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: strato-pr${{ github.event.number }}-reldebug.apk
-          path: strato-pr${{ github.event.number }}-reldebug.apk
+          name: strato-pr${{ github.event.number }}-APK
+          path: strato-pr${{ github.event.number }}.apk
+          if-no-files-found: error
+          retention-days: 14
